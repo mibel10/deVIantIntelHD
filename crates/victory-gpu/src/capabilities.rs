@@ -52,10 +52,8 @@ impl Hardware {
         };
         let waves = waves(&device);
         let mesh = mesh_tier(&device);
-        let shader_model = (D3D_SHADER_MODEL_5_1.0..=D3D_SHADER_MODEL_6_9.0)
-            .rev()
-            .find_map(|request| model(&device, D3D_SHADER_MODEL(request)))
-            .map(|m| ((m.0 >> 4) as u8, (m.0 & 15) as u8));
+        let shader_model = highest_shader_model(&device)
+            .map(|m| ((m >> 4) as u8, (m & 15) as u8));
         let requested = [
             D3D_FEATURE_LEVEL_12_2,
             D3D_FEATURE_LEVEL_12_1,
@@ -135,9 +133,19 @@ impl Hardware {
 
 pub(crate) fn default_device() -> Result<ID3D12Device> {
     let mut device = None;
+    let mode = crate::warp::prepare()?;
     // SAFETY: the output is a valid, initialized COM out-parameter.
-    unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)? };
-    device.ok_or_else(windows::core::Error::empty)
+    unsafe {
+        if mode == crate::warp::Mode::Hardware {
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        } else {
+            let adapter = crate::host::warp_adapter()?;
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        }
+    }
+    let device = device.ok_or_else(windows::core::Error::empty)?;
+    crate::warp::verify(&device)?;
+    Ok(device)
 }
 
 fn adapter(device: &ID3D12Device) -> Result<IDXGIAdapter1> {
@@ -185,7 +193,7 @@ pub(crate) fn barycentrics(device: &ID3D12Device) -> Option<bool> {
     .map(|()| data.BarycentricsSupported.as_bool())
 }
 
-fn mesh_tier(device: &ID3D12Device) -> Option<bool> {
+pub(crate) fn mesh_tier(device: &ID3D12Device) -> Option<bool> {
     let mut data = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
     // SAFETY: the feature ID, structure and size match.
     unsafe {
@@ -213,6 +221,14 @@ fn model(device: &ID3D12Device, requested: D3D_SHADER_MODEL) -> Option<D3D_SHADE
     }
     .ok()
     .map(|()| data.HighestShaderModel)
+}
+
+pub(crate) fn highest_shader_model(device: &ID3D12Device) -> Option<i32> {
+    // Ask only documented enum values. Older runtimes reject newer values
+    // with E_INVALIDARG rather than returning their actual maximum.
+    [0x6a, 0x69, 0x68, 0x67, 0x66, 0x65, 0x64, 0x63, 0x62, 0x61, 0x60, 0x51]
+        .into_iter()
+        .find_map(|request| model(device, D3D_SHADER_MODEL(request)).map(|answer| answer.0))
 }
 
 pub(crate) fn native_mesh(device: &ID3D12Device) -> bool {

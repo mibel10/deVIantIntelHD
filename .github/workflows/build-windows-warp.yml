@@ -1,42 +1,118 @@
-
 name: Build deVIant Windows WARP
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-windows-warp.yml'
+      - 'tools/package-warp.ps1'
+      - 'Iniciar-WARP.bat'
+      - 'docs/warp-windows.md'
+      - 'apps/build-version.rs'
+      - 'apps/victory/**'
+      - 'crates/victory-gpu/**'
+      - 'crates/victory-hle/**'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
 
 permissions:
   contents: read
 
+concurrency:
+  group: windows-warp-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: windows-2025
-    timeout-minutes: 120
-
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      DEVIANT_BUILD_COMMIT: ${{ github.sha }}
+      RUSTFLAGS: '-C target-feature=+crt-static'
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
+      - uses: actions/checkout@v5
 
-      - name: Setup Rust
+      - name: Install pinned Rust
         shell: pwsh
         run: |
-          rustup show
-          rustc --version
-          cargo --version
+          rustup toolchain install
+          rustc --version --verbose
 
-      - name: Build deVIant Diagnostics
-        run: cargo build --locked --profile diag -p victory --features diagnostics
+      - name: Build both Windows x64 executables
+        shell: pwsh
+        run: |
+          cargo build --locked --target x86_64-pc-windows-msvc --profile diag -p victory --features diagnostics
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force build-bin | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/diag/victory.exe build-bin/victory.exe
+          cargo build --locked --target x86_64-pc-windows-msvc --profile diag -p victory --features diagnostics,agility
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target/x86_64-pc-windows-msvc/diag/victory.exe build-bin/victory-warp.exe
 
-      - name: Verify executable
-        run: .\target\diag\victory.exe --help
+      - name: Package the official redistributables
+        shell: pwsh
+        run: ./tools/package-warp.ps1
 
-      - name: Upload Windows Build
+      - name: Test app-local WARP, fallback and a real D3D12 submission
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force receipts | Out-Null
+          Get-CimInstance Win32_OperatingSystem |
+            Select-Object Caption, Version, BuildNumber | Out-String | Tee-Object -FilePath receipts/runner.txt
+          $env:VICTORY_LOG = 'info'
+          $env:VICTORY_D3D12_WARP = '1'
+          function Invoke-Probe($name, $exe, $chosen, $strict) {
+            $env:VICTORY_WARP_RUNTIME = $chosen
+            $log = "receipts/$name.txt"
+            & $exe warp-info *> $log
+            $rc = $LASTEXITCODE
+            $out = [regex]::Replace((Get-Content -Raw $log), "\x1B\[[0-9;]*[mK]", "")
+            Write-Host $out
+            if ($rc -ne 0 -or $out -notmatch 'warp_probe=ok' -or
+                $out -notmatch "runtime=.*$chosen" -or
+                $out -notmatch 'WARP offscreen clear completed') {
+              throw "WARP $name probe failed (exit $rc)."
+            }
+            if ($strict -and ($out -notmatch 'agility_sdk=Some\(621\)' -or
+                             $out -notmatch 'shader_model=.*(6\.(6|7|8|9|10)|[7-9]\.\d)')) {
+              throw "Did not confirm Agility 621 and Shader Model 6.6 or newer."
+            }
+          }
+          Invoke-Probe 'bundled' './warp-package/victory-warp.exe' 'bundled' $true
+          Invoke-Probe 'system' './warp-package/victory.exe' 'system' $false
+          $env:VICTORY_WARP_RUNTIME = 'bundled'
+          Move-Item warp-package/WARP/d3d10warp.dll warp-package/WARP/d3d10warp.dll.test
+          try {
+            & ./warp-package/victory-warp.exe warp-info *> receipts/missing-dll.txt
+            if ($LASTEXITCODE -eq 0) { throw 'Strict bundled mode silently fell back after removing its DLL.' }
+            if ((Get-Content -Raw receipts/missing-dll.txt) -notmatch 'Missing redistributable') {
+              throw 'Expected a clear diagnostic for the missing DLL.'
+            }
+          } finally {
+            Move-Item warp-package/WARP/d3d10warp.dll.test warp-package/WARP/d3d10warp.dll
+          }
+          Copy-Item receipts/bundled.txt,receipts/system.txt,receipts/runner.txt warp-package
+          Compress-Archive -Path warp-package/* -DestinationPath 'deVIant-Windows-x64-WARP.zip' -CompressionLevel Optimal
+          Get-FileHash 'deVIant-Windows-x64-WARP.zip' -Algorithm SHA256 | Format-List
+          exit 0
+
+      - name: Upload downloadable ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          path: deVIant-Windows-x64-WARP.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Preserve Windows probe logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: deVIant-Windows-x64-WARP
-          path: |
-            target/diag/victory.exe
-            target/diag/*.dll
-          if-no-files-found: error
+          name: warp-probe-logs
+          path: receipts/
+          if-no-files-found: ignore
           retention-days: 30

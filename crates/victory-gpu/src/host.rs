@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -892,6 +891,8 @@ pub(crate) fn host() -> Option<&'static Host> {
 }
 
 fn create() -> windows::core::Result<Host> {
+    // Before DRED or debug-layer calls can initialize the default loader.
+    let mode = crate::warp::prepare()?;
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
         // The debug layer only in builds with diagnostics.
@@ -940,20 +941,12 @@ fn create() -> windows::core::Result<Host> {
                 tracing::warn!("crash tracing asked for and not there: no device-removed data settings");
             }
         }
-        let mut device: Option<ID3D12Device> = None;
-        // Diagnostics: the software adapter, on which a shader's wild access
-        // is an access violation in this process (a crash report with the
-        // address and instruction) instead of a GPU fault and driver reset.
-        if cfg!(feature = "diagnostics") && crate::switch::on("VICTORY_D3D12_WARP") {
-            let adapter = warp_adapter()?;
-            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        let device = crate::capabilities::default_device()?;
+        if mode != crate::warp::Mode::Hardware {
             tracing::info!("host device on the software adapter (WARP)");
         } else {
-            device = Some(crate::capabilities::default_device()?);
-            // Whether a GPU hang ends the run or freezes the PC (#1054).
             crate::tdr::log();
         }
-        let device = device.ok_or_else(windows::core::Error::empty)?;
         check_shader_model_support(&device);
         // Before anything is made with it (`VICTORY_RECORD`).
         #[cfg(feature = "diagnostics")]
@@ -993,7 +986,10 @@ fn create() -> windows::core::Result<Host> {
         let triangle_inputs = !barycentrics
             && !(cfg!(feature = "diagnostics")
                 && std::env::var_os("VICTORY_TRIANGLE_INPUTS").is_some_and(|v| v == "0"));
-        tracing::info!(barycentrics, triangle_inputs, "host barycentrics support");
+        let mesh_tier = crate::capabilities::mesh_tier(&device);
+        let mesh_native = crate::capabilities::native_mesh(&device);
+        let mesh_expansion = !mesh_native && std::env::var_os("VICTORY_MESH_EXPANSION").is_none_or(|v| v != "0");
+        tracing::info!(barycentrics, triangle_inputs, ?mesh_tier, mesh_native, mesh_expansion, "host graphics capabilities");
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();

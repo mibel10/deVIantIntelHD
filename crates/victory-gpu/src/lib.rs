@@ -94,6 +94,10 @@ mod upload;
 #[cfg(windows)]
 mod upscale;
 #[cfg(windows)]
+mod warp;
+#[cfg(windows)]
+pub use warp::warp_smoke;
+#[cfg(windows)]
 mod watch;
 #[cfg(windows)]
 mod texback;
