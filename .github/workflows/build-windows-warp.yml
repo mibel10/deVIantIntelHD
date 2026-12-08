@@ -7,7 +7,7 @@ on:
     paths:
       - '.github/workflows/build-windows-warp.yml'
       - 'tools/package-warp.ps1'
-      - 'Iniciar-WARP.bat'
+      - 'Iniciar-WARP.cmd'
       - 'docs/warp-windows.md'
       - 'apps/build-version.rs'
       - 'apps/victory/**'

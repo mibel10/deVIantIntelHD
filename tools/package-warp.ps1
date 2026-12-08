@@ -34,7 +34,8 @@ try {
         New-Item -Type Directory $legal | Out-Null
         Copy-Item -LiteralPath (Join-Path $out 'LICENSE.txt'), (Join-Path $out 'distributable files.txt') -Destination $legal
     }
-    Copy-Item build-bin/victory.exe,build-bin/victory-warp.exe,Iniciar-WARP.bat,docs/warp-windows.md,LICENSE -Destination $dist
+    Copy-Item build-bin/victory.exe,build-bin/victory-warp.exe,docs/warp-windows.md,LICENSE -Destination $dist
+    Copy-Item -LiteralPath 'Iniciar-WARP.cmd' -Destination (Join-Path $dist 'Iniciar-WARP.bat')
     "source_commit=$env:GITHUB_SHA`nsource=https://github.com/${env:GITHUB_REPOSITORY}/tree/$env:GITHUB_SHA" |
         Set-Content (Join-Path $dist 'SOURCE.txt')
 } finally {
