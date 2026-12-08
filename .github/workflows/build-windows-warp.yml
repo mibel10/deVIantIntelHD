@@ -1,0 +1,42 @@
+
+name: Build deVIant Windows WARP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Rust
+        shell: pwsh
+        run: |
+          rustup show
+          rustc --version
+          cargo --version
+
+      - name: Build deVIant Diagnostics
+        run: cargo build --locked --profile diag -p victory --features diagnostics
+
+      - name: Verify executable
+        run: .\target\diag\victory.exe --help
+
+      - name: Upload Windows Build
+        uses: actions/upload-artifact@v4
+        with:
+          name: deVIant-Windows-x64-WARP
+          path: |
+            target/diag/victory.exe
+            target/diag/*.dll
+          if-no-files-found: error
+          retention-days: 30
